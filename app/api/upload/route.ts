@@ -15,6 +15,25 @@ export async function POST(request: NextRequest) {
       return NextResponse.json({ error: 'Unauthorized' }, { status: 401 });
     }
 
+    // Check daily upload limit
+    const today = new Date();
+    today.setHours(0, 0, 0, 0);
+    
+    const { data: todayDocuments } = await supabase
+      .from('documents')
+      .select('id')
+      .eq('user_id', user.id)
+      .gte('created_at', today.toISOString());
+
+    const uploadCount = todayDocuments?.length || 0;
+    const dailyLimit = 2;
+
+    if (uploadCount >= dailyLimit) {
+      return NextResponse.json({ 
+        error: `You have hit your document limit. You can upload ${dailyLimit} documents per day. Try again tomorrow!`
+      }, { status: 429 });
+    }
+
     const formData = await request.formData();
     const file = formData.get('file') as File;
 
@@ -37,17 +56,22 @@ export async function POST(request: NextRequest) {
       return NextResponse.json({ error: 'File is empty' }, { status: 400 });
     }
 
+    console.log(`📄 Processing file: ${file.name} (${(file.size / 1024).toFixed(2)} KB)`);
+
     const storagePath = `${user.id}/${Date.now()}_${file.name}`;
 
+    console.log('☁️  Uploading to Supabase Storage...');
     const { error: storageError } = await supabase.storage
       .from('documents')
       .upload(storagePath, file);
 
     if (storageError) {
-      console.error('Storage error:', storageError);
+      console.error('❌ Storage error:', storageError);
       return NextResponse.json({ error: 'Failed to upload file to storage' }, { status: 500 });
     }
+    console.log('✅ Storage upload complete');
 
+    console.log('💾 Saving document metadata...');
     const { data: document, error: dbError } = await supabase
       .from('documents')
       .insert({
@@ -60,16 +84,24 @@ export async function POST(request: NextRequest) {
       .single();
 
     if (dbError || !document) {
-      console.error('Database error:', dbError);
+      console.error('❌ Database error:', dbError);
       await supabase.storage.from('documents').remove([storagePath]);
       return NextResponse.json({ error: 'Failed to save document metadata' }, { status: 500 });
     }
+    console.log('✅ Document metadata saved');
 
+    console.log('✂️  Chunking text...');
     const chunks = chunkText(content);
+    console.log(`📦 Created ${chunks.length} chunks`);
 
+    console.log('🤖 Generating embeddings (this may take a while)...');
     const chunksWithEmbeddings = [];
-    for (const chunk of chunks) {
+    for (let i = 0; i < chunks.length; i++) {
+      const chunk = chunks[i];
       try {
+        if (i % 10 === 0) {
+          console.log(`  Processing chunk ${i + 1}/${chunks.length}...`);
+        }
         const embedding = await generateEmbedding(chunk.content);
         chunksWithEmbeddings.push({
           document_id: document.id,
@@ -80,9 +112,10 @@ export async function POST(request: NextRequest) {
           embedding: embedding,
         });
       } catch (error) {
-        console.error('Error generating embedding:', error);
+        console.error(`❌ Error generating embedding for chunk ${i}:`, error);
       }
     }
+    console.log(`✅ Generated ${chunksWithEmbeddings.length}/${chunks.length} embeddings`);
 
     if (chunksWithEmbeddings.length === 0) {
       await supabase.from('documents').delete().eq('id', document.id);

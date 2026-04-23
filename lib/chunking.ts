@@ -5,7 +5,10 @@ export function chunkText(text: string, chunkSize: number = 500, overlap: number
   let startChar = 0;
   let chunkIndex = 0;
 
-  while (startChar < text.length) {
+  // Prevent infinite loops
+  const maxChunks = Math.ceil(text.length / (chunkSize - overlap)) + 10;
+
+  while (startChar < text.length && chunkIndex < maxChunks) {
     const endChar = Math.min(startChar + chunkSize, text.length);
     const content = text.slice(startChar, endChar);
 
@@ -17,8 +20,11 @@ export function chunkText(text: string, chunkSize: number = 500, overlap: number
     });
 
     chunkIndex++;
-    startChar = endChar - overlap;
-
+    
+    // Move forward by chunkSize - overlap
+    startChar = startChar + chunkSize - overlap;
+    
+    // If we're at or past the end, stop
     if (startChar >= text.length) break;
   }
 
